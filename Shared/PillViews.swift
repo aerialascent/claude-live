@@ -213,7 +213,7 @@ struct Card: View {
                         // Stays clickable with nothing picked yet, so a quick pick and send both count
                         Toggle(isOn: false,
                                intent: AnswerIntent(ask: ask.id, number: ask.number, choice: AnswerIntent.send)) { Text("Send") }
-                            .toggleStyle(SendStyle(ready: !ask.picked.isEmpty, accent: state.accent))
+                            .toggleStyle(SendStyle(accent: state.accent))
                     }
                 }
             } else if state.phase == .question {
@@ -242,14 +242,13 @@ struct OptionStyle: ToggleStyle {
 }
 
 struct SendStyle: ToggleStyle {
-    var ready: Bool
     var accent: Color
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .frame(maxWidth: .infinity)
             .modifier(AnswerStyle(fill: accent))
-            .opacity(!ready || configuration.isOn ? 0.5 : 1)
+            .opacity(configuration.isOn ? 0.5 : 1)
     }
 }
 

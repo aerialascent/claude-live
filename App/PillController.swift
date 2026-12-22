@@ -44,6 +44,12 @@ final class PillController {
     private var known: Set<String> = []
     // The last time the pill was surely on screen: it had just come up, or someone clicked an answer
     private var seenAt = Date.distantPast
+    // The last time the answers on screen were redrawn or replaced
+    private var redrawnAt = Date.distantPast
+
+    /// macOS loses a click that lands on an answer right as it's redrawn, and opens the pill's link instead.
+    /// That happens about half a second after the update.
+    var justRedrewAnswers: Bool { redrawnAt.timeIntervalSinceNow > -1.5 }
 
     func start() async {
         for folder in [sessions, answers, Click.folder] {
@@ -239,6 +245,14 @@ final class PillController {
         return seenAt.timeIntervalSinceNow < -10
     }
 
+    /// A redraw can swallow the next click, and macOS shows a tick by itself. So new ticks alone
+    /// wait until the clicking has stopped, and then get drawn in case the dropdown is opened again.
+    private func canWait(_ state: PillAttributes.ContentState) -> Bool {
+        var old = shown
+        old?.ask?.picked = state.ask?.picked ?? []
+        return old == state && seenAt.timeIntervalSinceNow > -3
+    }
+
     private func answer(ask: String, number: Int, choice: Int) {
         // Ignore a second click on a question that has already moved on
         guard var draft = drafts[ask], number == draft.picks.count, !draft.done else { return }
@@ -303,7 +317,8 @@ final class PillController {
         let state = contentState(for: record, in: records).fitted()
         let content = ActivityContent(state: state, staleDate: nil)
         if let activity, activity.activityState == .active, !comeBack {
-            guard state != shown else { return }
+            guard state != shown, !canWait(state) else { return }
+            if shown?.ask != nil { redrawnAt = Date() }
             await activity.update(content)
         } else {
             // Asking while it's turned off can only fail. The timer looks again every second,

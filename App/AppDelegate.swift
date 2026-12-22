@@ -33,7 +33,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// A click on the pill.
     func application(_ application: NSApplication, open urls: [URL]) {
         log.notice("Opened a link: \(urls.first?.host() ?? "", privacy: .public)")
-        if urls.contains(where: { $0.host() == "settings" }) { settings.show() } else { openClaude(from: pill.shownPid) }
+        if urls.contains(where: { $0.host() == "settings" }) {
+            settings.show()
+        } else if pill.justRedrewAnswers {
+            log.notice("Ignored it, that click was meant for an answer")
+        } else {
+            openClaude(from: pill.shownPid)
+        }
     }
 
     /// Opened again from Spotlight, Finder or the Dock.
