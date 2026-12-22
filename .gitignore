@@ -1,0 +1,7 @@
+build/
+build.log
+Shared/Assets.xcassets/
+.DS_Store
+xcuserdata/
+*.xcuserstate
+.claude/

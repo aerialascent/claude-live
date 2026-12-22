@@ -1,0 +1,142 @@
+Claude Live License 1.0
+
+Copyright (c) 2026 ascent
+https://github.com/aerialascent/claude-live
+
+You may use this software for free, for any purpose, including at work. You
+may also copy it, change it and share it. All of this is allowed as long as
+you follow the conditions below. If you don't follow them, this license gives
+you no permission.
+
+
+
+Words used here
+
+"The software" is the code, scripts, project files, artwork and documents in
+this project, and any part of them.
+
+A "changed version" is anything that contains, adapts or is based on the
+software. This includes a single file or piece of code taken from it, and a
+translation, port or rewrite made from its code, by a person or by a tool such
+as an AI model.
+
+A "built copy" is the software or a changed version in a form that is ready to
+run or install.
+
+To "share" is to give any of these to someone else in any way, such as
+sending, publishing, uploading or installing it for them. Letting others use
+it over a network counts as sharing it with them. Copies that stay inside one
+company or other organization, among its own staff and contractors working
+only for it, are not shared. Customers, members and students are not staff.
+
+The "source" is the code in the form people normally edit, together with
+everything needed to build, install and run that exact version, such as
+project files, scripts and artwork. It is not obfuscated or minified. It does
+not have to include your private signing keys, or unchanged general tools and
+systems that anyone can get, such as macOS, Xcode and Claude Code.
+
+
+
+Conditions
+
+1. Credit. Keep this license and the copyright line with every copy, including
+copies of parts. If you share a changed version, a built copy, or a project
+that uses parts of the software, you must also:
+
+  - visibly credit ascent, with a link to
+    https://github.com/aerialascent/claude-live, where its users will see it,
+    such as in the app, on the screens of a service, or, if it has no screens,
+    at the top of its readme. A license file alone is not enough;
+  - say that it was changed, if it was; and
+  - not suggest that ascent made your changes or endorses you or your work.
+
+2. Keep the source open. If you share a changed version, a built copy, or
+anything that contains or is based on parts of the software, you must give
+everyone who gets it the complete matching source, at no charge, under this
+same license. That means the source of the whole work, not only the parts that
+came from here. Splitting it into separate programs, plug-ins or servers that
+work as one does not take any of them out. A separate program that is only
+offered next to it, and contains none of it, is not part of it.
+
+Put the source with the copy, or at a public address shown clearly with it
+that anyone can download from without paying or asking. Keep it there for as
+long as you share the copy, and for at least one year after that.
+
+Changes that you never share may stay private.
+
+3. No selling. You may not charge money, or ask for anything else of value,
+for the software, a changed version, a copy of either, or access to either.
+You may not make either one part of something that is paid for. This includes,
+for example:
+
+  - a price, subscription, license key, paid download or paid installer, even
+    if the same thing is free somewhere else;
+  - a paid tier, paid feature, paid add-on or paid updates;
+  - a paid product, bundle, service, course or device that includes it or
+    downloads it;
+  - hosting it for a fee; and
+  - putting ads in it, or making people view ads or hand over personal data to
+    get or use it.
+
+Donations are fine if they are truly optional and unlock nothing. Using the
+software while doing paid work is fine. So is being paid for your own time,
+for example to set it up, fix it or make a change that someone asks for. That
+does not let you sell copies: nobody may have to pay to get the software or a
+version that already exists, and whoever pays you gets the source under this
+license.
+
+4. Nothing added. You may not add terms or technical locks that take away what
+this license gives, such as an agreement that forbids sharing, or a build that
+people cannot replace with their own. Everyone who gets a copy gets these same
+rights from ascent, under this license.
+
+
+
+Ending
+
+Your rights under this license end as soon as you break a condition. The first
+time this happens, they come back if you put it fully right within 30 days of
+noticing it or being told, whichever is earlier. Otherwise they stay ended
+unless ascent restores them in writing; getting a new copy or using another
+name does not restore them. People who got copies from you keep their rights
+as long as they follow this license.
+
+
+
+Contributions
+
+Whatever you send to the project to be included in it comes under this same
+license, unless you clearly say otherwise when you send it.
+
+
+
+Patents
+
+ascent's permission also covers any patents ascent holds that you need in
+order to use the software as this license allows. If you sue anyone, or make a
+claim, saying that the software infringes a patent, this patent permission to
+you ends.
+
+
+
+Names
+
+This license gives no rights to the names, logos or trademarks of Anthropic or
+Claude, including any that appear in the software. They belong to Anthropic.
+This project is not connected to or endorsed by Anthropic.
+
+
+
+No warranty
+
+The software is provided as is, without any warranty. As far as the law
+allows, ascent and the contributors are not liable for any damage or loss that
+comes from the software or from using it.
+
+
+
+Other permission
+
+To ask for permission to do something this license does not allow, open an
+issue at https://github.com/aerialascent/claude-live/issues. Permission counts
+only if ascent gives it in writing.

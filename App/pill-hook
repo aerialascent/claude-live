@@ -1,0 +1,257 @@
+#!/bin/bash
+# Claude Code runs this on hook events (JSON on stdin). It saves the session's state for the pill.
+# It prints nothing, except the answer when a question gets answered from the pill.
+dir="${CLAUDE_LIVE_DIR:-$HOME/Library/Application Support/Claude Live/sessions}"
+input=$(cat)
+umask 077
+now=$(date +%s)
+
+# @sh quotes every value, so nothing in the event can run as code.
+# "call" tells tool calls apart by name and input, since a permission request has no tool_use_id.
+eval "$(/usr/bin/jq -r 'def safe: tostring | gsub("[^A-Za-z0-9_-]"; "");
+  def sorted: walk(if type == "object" then to_entries | sort_by(.key) | from_entries else . end);
+  def hash: sorted | tojson | reduce (.[:20000] | explode[]) as $c (length; (. * 31 + $c) % 1000000007);
+  .tool_name as $t | @sh "sid=\(.session_id // "" | gsub("[^A-Za-z0-9_-]"; ""))
+  event=\(.hook_event_name // "") tool=\($t // "") kind=\(.notification_type // "")
+  who=\(.agent_id // "" | safe | if . == "" then "main" else . end) cut=\(.is_interrupt // false) log=\(.transcript_path // "")
+  asks=\((.last_assistant_message // "") | test("\\?[\\s*_)\"]*$")) use=\(.tool_use_id // "" | safe)
+  call=\(.tool_input | [$t, if $t == "AskUserQuestion" or $t == "ExitPlanMode" then null else .file_path? // .command? // . end] | hash)
+  command=\(if $t == "Bash" then [.tool_input.command? | strings][0] // "" | .[:400] else "" end)"' <<< "$input" 2>/dev/null)"
+[ -n "$sid" ] || exit 0
+file="$dir/$sid.json"
+home=$(dirname "$dir")
+
+# An interrupted tool ends the turn. Saving it could bring back what the interrupt just removed.
+# A subagent's only clears what it was asking, and never makes a new record.
+[ "$cut" = true ] && [ "$who" = main ] && event=Interrupt
+case "$event" in
+  UserPromptSubmit|PreToolUse|PostToolUse|PostToolUseFailure|PermissionRequest|Notification) ;;
+  Stop|StopFailure|Interrupt|SessionEnd|SubagentStart|SubagentStop) ;;
+  *) exit 0 ;;
+esac
+
+# One event at a time, or a tool that finishes just after a permission request saves over the question.
+# The lock files are shared by first letter, so they never pile up. No lock after 3 seconds: carry on.
+lock() { { exec 9>>"$home/lock-${sid:0:1}"; } 2>/dev/null && /usr/bin/lockf -s -t 3 9 2>/dev/null; }
+unlock() { exec 9>&-; }
+[ -d "$home" ] || mkdir -p "$home"
+lock
+
+# One file per running subagent, saying "tool" while it's inside one. The app counts them.
+agents="$dir/$sid.agents"
+mark() { [ -f "$file" ] && mkdir -p "$agents" && printf %s "$1" > "$agents/$who"; }
+case "$event" in
+  SubagentStop) rm -f "$agents/$who"   # goes on only to clear a question it left up
+    line=''; read -r line 2>/dev/null < "$file"
+    case "$line" in *'"phase":"question"'*) [ "$who" != main ] || exit 0 ;; *) exit 0 ;; esac ;;
+  Interrupt|SessionEnd) rm -rf "$agents"; rm -f "$file"; exit 0 ;;
+  StopFailure) rm -f "$file"; exit 0 ;;
+  SubagentStart) mark ''; exit 0 ;;
+  PreToolUse|PermissionRequest) [ "$who" = main ] || mark tool ;;
+  *) [ "$who" = main ] || mark '' ;;
+esac
+
+if [ "$event" = Notification ]; then
+  case "$kind" in
+    permission_prompt|elicitation_dialog) who='' ;;   # no telling what asked
+    idle_prompt) event=IdlePrompt ;;
+    *) exit 0 ;;
+  esac
+fi
+
+agent_log() { # Sets "found" to the log an agent writes to, or to nothing
+  found=$log
+  [ "$1" != main ] || return 0
+  for found in "${log%.jsonl}/subagents/agent-$1.jsonl" "${log%.jsonl}"/subagents/workflows/*/"agent-$1.jsonl"; do
+    [ -f "$found" ] && return 0
+  done
+  found=''
+}
+
+# A denied call gets no hook of its own, but its result lands in the log.
+# Only what was written since the question came up is read.
+finished() { # Prints the places in the list of those that are answered by now
+  local i by ref at since
+  while read -r i by ref at since; do
+    agent_log "$by"
+    if [ "$ref" != - ] && [ -f "$found" ]; then
+      tail -c +$((at + 1)) < "$found" | grep -qF "\"tool_use_id\":\"$ref\"" && printf '%s ' "$i"
+    elif [ "$event" = PreToolUse ] && [ $((now - since)) -ge 2 ]; then
+      printf '%s ' "$i"   # nothing to look up, so take it for the next step
+    fi
+  done <<< "$check"
+}
+
+# "waiting" lists all that waits for you. "recent" keeps the ids of the last calls, since a
+# permission request comes without one. $1 = places in the list that turned out to be answered.
+merge() {
+  eval "$(/usr/bin/jq -nr --arg old "$old" --arg gone " $1" --arg running "$running" --arg e "$event" --arg tool "$tool" \
+    --arg who "$who" --arg call "$call" --arg use "$use" --arg command "$command" --arg id "$id" \
+    --argjson ask "$ask" --argjson asks "${asks:-false}" --argjson now "$now" --argjson at "$at" '
+    def mine: .by == $who;
+    def same: mine and .call == $call;
+    def entry: {by: $who, call: $call, use: $use, asked: $now, at: $at};
+    def step: $e == "PreToolUse" or $e == "PermissionRequest";
+    def post: $e | startswith("PostToolUse");
+    def turn: $e == "UserPromptSubmit" or $e == "Stop";
+    ($old | fromjson? // {}) as $o
+    | ($o.waiting // []) as $w0 | ($o.recent // []) as $r0
+    # A "?" reply stops waiting after 10 minutes, like the ttl below says
+    | ($w0 | to_entries | map(select(.key as $i | $gone | contains(" \($i) ") | not) | .value
+        | select(.reply != true or $now - .asked < 600))) as $w
+    # Any tool clears what a notification put up. The main chat working again clears its own "?" reply.
+    | (if step or post then $w | map(select(.by != "" and ($who != "main" or .reply != true))) else $w end) as $w
+    # A new turn or the end of one leaves only what running subagents ask.
+    | (if turn then ($running | split("\n")) as $alive | $w | map(select(.by | IN($alive[])))
+         | if $e == "Stop" and $asks then . + [{by: "main", reply: true, asked: $now}] else . end
+       elif post then
+         ($w | map(mine and (if .use != "" and $use != "" then .use == $use else .call == $call end)) | index(true)) as $i
+         | if $i then $w | del(.[$i]) else $w end
+       elif $e == "PermissionRequest" then
+         ($w | map(same and (.perm != true or .use == "")) | index(true)) as $i
+         | (if $i then $w[$i]
+            else entry | if .use == "" then .use = (([$r0[] | select(same) | .use] - [$w[].use] | last) // "") else . end
+            end + {perm: true, command: $command, ask: $ask}) as $new
+         | if $i then $w | .[$i] = $new else $w + [$new] end
+       elif $e == "PreToolUse" and ($tool == "AskUserQuestion" or $tool == "ExitPlanMode") then $w + [entry]
+       elif $e == "SubagentStop" then $w | map(select(mine | not))
+       elif $e == "Notification" and all($w[]; .reply == true) then $w + [entry]
+       elif $e == "Answered" then $w | map(select(.ask.id != $id))
+       elif $e == "GaveUp" then $w | map(if .ask.id == $id then .ask = null else . end)
+       else $w end) as $w
+    | (if $e == "PreToolUse" and $use != "" then $r0 + [{by: $who, call: $call, use: $use}] | .[-30:] else $r0 end) as $r
+    # The record with only the bookkeeping changed, for events that leave the state alone.
+    | ($o | .recent = $r | if $who == "main" then .over = false else . end) as $p
+    | @sh "old_phase=\($o.phase // "") old_idle=\($o.idle // false) old_over=\($o.over // false)
+      start=\($o.start // 0) from=\($o.from // 0) changed=\($w != $w0)
+      n=\($w | map(select(.reply != true)) | length) reply=\($w | any(.reply == true))
+      waiting=\($w | tojson) recent=\($r | tojson) patched=\(if $p == $o then "" else $p | tojson end)
+      check=\([$w0 | to_entries[] | .key as $i | .value
+        | select(.reply != true and .by != "" and (if step then mine elif turn then .by != "main" else false end))
+        | "\($i) \(.by) \(.use | if . == null or . == "" then "-" else . end) \(.at | numbers // 0) \(.asked | numbers // 0)"]
+        | join("\n"))"' 2>/dev/null)"
+}
+
+put() { # Replaces the record in one go
+  local tmp="$dir/.$sid.$$"
+  printf '%s\n' "$1" > "$tmp" && mv -f "$tmp" "$file"
+}
+
+# Reads the record, applies the event and saves. Call it while holding the lock.
+update() {
+  old=''; [ -f "$file" ] && read -r old 2>/dev/null < "$file"
+  running=''   # the subagents that have a file
+  local f; for f in "$agents"/*; do [ -f "$f" ] && running+="${f##*/}"$'\n'; done
+  running=${running%?}   # no empty name at the end, a notification's "by" is empty
+  old_phase='' old_idle=false old_over=false start=0 from=0 changed=true n=0 reply=false waiting='[]' recent='[]' patched='' check=''
+  merge ''
+  if [ -n "$check" ]; then
+    local gone; gone=$(finished)
+    [ -z "$gone" ] || merge "$gone"
+  fi
+
+  case "$event" in
+    IdlePrompt)   # Claude is waiting for your next prompt, so the end of the turn got missed
+      [ "$old_phase" = working ] && [ "$old_idle" = false ] && rm -f "$file"
+      exit 0 ;;
+    Notification) [ "$changed" = true ] || exit 0 ;;   # already showing it
+    PreToolUse|PostToolUse*|SubagentStop)
+      # Nothing it was asking got cleared. Other work carries on while a question is up, and a
+      # background subagent can outlive the reply, which should not restart the spinner.
+      if [ "$changed" = false ] && { [ "$n" != 0 ] || [ "$reply" = true ] || [ "$who" != main ]; }; then
+        [ -z "$patched" ] || [ ! -f "$file" ] || put "$patched"
+        exit 0
+      fi ;;
+  esac
+
+  idle=false over=false ttl=0
+  [ "$event" = UserPromptSubmit ] && { [ "$old_idle" = true ] || [ "$old_over" = true ]; } && start=0
+  if [ "$n" != 0 ] || [ "$reply" = true ]; then
+    phase=question   # with ttl 0 it's blocked on you and stays up
+    # A subagent can ask after the reply is finished
+    if [ "$event" = Stop ] || { [ "$who" != main ] && [ "$event" != UserPromptSubmit ] &&
+      { [ "$old_idle" = true ] || [ "$old_over" = true ] || [ "$start" = 0 ]; }; }; then over=true; fi
+    if [ "$n" = 0 ]; then   # only a reply that ended on a question
+      ttl=600
+      if [ -n "$running" ]; then idle=true; else start=0; fi
+    fi
+  elif [ "$event" = Stop ]; then
+    if [ -n "$running" ]; then phase=working; idle=true   # subagents are still going
+    else phase=done; ttl=30; start=0; fi
+  else
+    phase=working
+    [ "$who" = main ] || idle=$old_over   # back to waiting on subagents if the reply was finished
+  fi
+
+  pid=0; local p=$PPID parent comm
+  for _ in 1 2 3 4 5; do
+    [ "${p:-0}" -gt 1 ] || break
+    read -r parent comm < <(ps -o ppid=,comm= -p "$p")
+    [ "${comm##*/}" = claude ] && { pid=$p; break; }
+    p=$parent
+  done
+  # The app drops a working chat when Claude is gone. Without a pid, only a time limit can.
+  [ "$phase" != working ] || [ "$pid" != 0 ] || ttl=900
+
+  # Start 0 means the last turn is over, so this is a new one
+  if [ "$start" = 0 ] && [ "$ttl" != 30 ] && [ "$ttl" != 600 ]; then
+    start=$now; from=$(/usr/bin/stat -f %z "$log" 2>/dev/null || echo 0)
+  fi
+
+  # Claude is writing after a prompt or a tool result, and waiting while a tool runs
+  local writing=false
+  case "$event" in UserPromptSubmit|PostToolUse|PostToolUseFailure|Answered) writing=true ;; esac
+
+  mkdir -p "$dir" "$answers"
+  local tmp="$dir/.$sid.$$"
+  /usr/bin/jq -nc --arg phase "$phase" --arg log "$log" --argjson waiting "$waiting" --argjson recent "$recent" \
+    --argjson updated "$now" --argjson ttl "$ttl" --argjson pid "$pid" --argjson start "$start" --argjson from "$from" \
+    --argjson writing "$writing" --argjson idle "$idle" --argjson over "$over" \
+    '([$waiting[] | select(.ask)][0]) as $q | $q.ask as $ask | (($q // $waiting[0]).asked // 0) as $asked
+    | (if ($waiting | length) == 1 then $waiting[0].command // "" else "" end) as $command
+    | {$phase, $updated, $ttl, $pid, $start, $from, $log, $writing, $idle, $over, $ask, $asked, $command, $waiting, $recent}' \
+    > "$tmp" && mv -f "$tmp" "$file"
+}
+
+answers="$home/answers"
+ask=null id=''
+if [ "$event" = PermissionRequest ] && [ "$tool" = AskUserQuestion ]; then
+  id="$sid-$now-$$"
+  ask=$(/usr/bin/jq -c --arg id "$id" --argjson waiter $$ '{$id, $waiter, questions: [.tool_input.questions[]
+    | {text: .question, options: [.options[].label], multi: (.multiSelect // false)}]}' <<< "$input" 2>/dev/null) || ask=null
+  [ -n "$ask" ] || ask=null
+fi
+at=0
+case "$event:$tool" in
+  PermissionRequest:*|PreToolUse:AskUserQuestion|PreToolUse:ExitPlanMode)
+    agent_log "$who"; at=$(/usr/bin/stat -f %z "$found" 2>/dev/null || echo 0) ;;
+esac
+update
+unlock   # never held while starting the app or waiting for a click
+
+if [ -z "$CLAUDE_LIVE_DIR" ] && ! pgrep -xq "Claude Live"; then
+  open -g "$(cd "$(dirname "$0")/../.." && pwd)" --args --quiet >/dev/null 2>&1   # quiet = no settings window
+fi
+[ "$ask" != null ] || exit 0
+
+# Wait for a click in the pill. Claude shows its own question at the same time, and the first answer wins.
+answer="$answers/$id.json"
+trap 'rm -f "$answer"' EXIT
+waiting_for_me() { line=''; read -r line 2>/dev/null < "$file"; case "$line" in *"$id"*) ;; *) return 1 ;; esac; }
+while [ "$SECONDS" -lt 3500 ]; do
+  if [ -f "$answer" ]; then
+    /usr/bin/jq -c --slurpfile picks "$answer" '.tool_input as $in | {hookSpecificOutput: {hookEventName: "PermissionRequest",
+      decision: {behavior: "allow", updatedInput: ($in + {answers: ([$in.questions, $picks[0]] | transpose
+        | map(.[0] as $q | {key: $q.question, value: (.[1] | map($q.options[.].label) | join(", "))}) | from_entries)})}}}' <<< "$input"
+    # Save it as answered, or a question older than 15 minutes looks abandoned and the turn's time restarts
+    lock
+    if waiting_for_me; then event=Answered; now=$(date +%s); update; fi
+    exit 0
+  fi
+  waiting_for_me || exit 0   # answered in Claude instead
+  [ "$pid" = 0 ] || kill -0 "$pid" 2>/dev/null || exit 0
+  sleep 0.3
+done
+# Waited an hour. The question stays up, but only Claude can take the answer now.
+lock
+if waiting_for_me; then event=GaveUp; now=$(date +%s); update; fi
