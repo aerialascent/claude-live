@@ -49,6 +49,8 @@ struct PillAttributes: ActivityAttributes {
         var effort = ""
         /// Subagents running right now.
         var agents = 0
+        /// How many chats are working, if the pill should say that instead of one chat's time.
+        var chatsWorking = 0
         var threads: [Thread] = []
         /// Chats that didn't fit in the list.
         var moreThreads = 0

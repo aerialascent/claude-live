@@ -1,6 +1,6 @@
 # Claude Live
 
-A little Live Activity in your Mac's menu bar for Claude Code. A spinner (or the time) while Claude works, a check mark when it's done, a question mark when it needs you.
+A little Live Activity in your Mac's menu bar for Claude Code. A spinner (or the time) while Claude works, a number when more than one chat is working, a check mark when it's done, a question mark when it needs you.
 
 ![The dropdown with model, tokens, time and chats, a question you can answer, and the small pills](docs/preview.png)
 
