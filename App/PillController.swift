@@ -117,9 +117,11 @@ final class PillController {
                     // The last subagent finished. Claude often picks the work back up, if not it's done.
                     let folder = sessions.appending(path: "\(record.session).agents")
                     let ended = (try? folder.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-                    let quiet = Date().timeIntervalSince(ended ?? .distantPast)
+                    // One that was cut short leaves its file behind. Then the reply itself was the last to finish
+                    let finished = max(ended?.timeIntervalSince1970 ?? 0, record.updated)
+                    let quiet = Date().timeIntervalSince1970 - finished
                     if settings.doneSeconds > 0, quiet > settings.doneSeconds + 3 { continue }
-                    if quiet > 3 { record.phase = .done }
+                    if quiet > 3 { record.phase = .done; record.updated = finished + 3 }
                 }
                 if record.isSettled { record.phase = .working; record.ask = nil }
                 if isApproved(record) { record.phase = .working }
