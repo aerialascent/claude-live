@@ -14,7 +14,7 @@ eval "$(/usr/bin/jq -r 'def safe: tostring | gsub("[^A-Za-z0-9_-]"; "");
   .tool_name as $t | @sh "sid=\(.session_id // "" | gsub("[^A-Za-z0-9_-]"; ""))
   event=\(.hook_event_name // "") tool=\($t // "") kind=\(.notification_type // "")
   who=\(.agent_id // "" | safe | if . == "" then "main" else . end) cut=\(.is_interrupt // false) log=\(.transcript_path // "")
-  asks=\((.last_assistant_message // "") | test("\\?[\\s*_)\"]*$")) use=\(.tool_use_id // "" | safe)
+  alone=\(.background_tasks == []) use=\(.tool_use_id // "" | safe)
   call=\(.tool_input | [$t, if $t == "AskUserQuestion" or $t == "ExitPlanMode" then null else .file_path? // .command? // . end] | hash)
   command=\(if $t == "Bash" then [.tool_input.command? | strings][0] // "" | .[:400] else "" end)"' <<< "$input" 2>/dev/null)"
 [ -n "$sid" ] || exit 0
@@ -46,6 +46,9 @@ case "$event" in
     case "$line" in *'"phase":"question"'*) [ "$who" != main ] || exit 0 ;; *) exit 0 ;; esac ;;
   Interrupt|SessionEnd) rm -rf "$agents"; rm -f "$file"; exit 0 ;;
   StopFailure) rm -f "$file"; exit 0 ;;
+  # Nothing runs in the background, so files still here are from subagents that were cut short.
+  # What one of those was asking must not outlive the turn. Older versions of Claude Code don't say.
+  Stop) [ "$alone" != true ] || rm -rf "$agents" ;;
   SubagentStart) mark ''; exit 0 ;;
   PreToolUse|PermissionRequest) [ "$who" = main ] || mark tool ;;
   *) [ "$who" = main ] || mark '' ;;
@@ -87,7 +90,7 @@ finished() { # Prints the places in the list of those that are answered by now
 merge() {
   eval "$(/usr/bin/jq -nr --arg old "$old" --arg gone " $1" --arg running "$running" --arg e "$event" --arg tool "$tool" \
     --arg who "$who" --arg call "$call" --arg use "$use" --arg command "$command" --arg id "$id" \
-    --argjson ask "$ask" --argjson asks "${asks:-false}" --argjson now "$now" --argjson at "$at" '
+    --argjson ask "$ask" --argjson now "$now" --argjson at "$at" '
     def mine: .by == $who;
     def same: mine and .call == $call;
     def entry: {by: $who, call: $call, use: $use, asked: $now, at: $at};
@@ -96,14 +99,12 @@ merge() {
     def turn: $e == "UserPromptSubmit" or $e == "Stop";
     ($old | fromjson? // {}) as $o
     | ($o.waiting // []) as $w0 | ($o.recent // []) as $r0
-    # A "?" reply stops waiting after 10 minutes, like the ttl below says
-    | ($w0 | to_entries | map(select(.key as $i | $gone | contains(" \($i) ") | not) | .value
-        | select(.reply != true or $now - .asked < 600))) as $w
-    # Any tool clears what a notification put up. The main chat working again clears its own "?" reply.
-    | (if step or post then $w | map(select(.by != "" and ($who != "main" or .reply != true))) else $w end) as $w
-    # A new turn or the end of one leaves only what running subagents ask.
+    | ($w0 | to_entries | map(select(.key as $i | $gone | contains(" \($i) ") | not) | .value)) as $w
+    # Any tool clears what a notification put up.
+    | (if step or post then $w | map(select(.by != "")) else $w end) as $w
+    # A new turn or the end of one leaves only what running subagents ask. A reply that ends in
+    # a question mark is done like any other.
     | (if turn then ($running | split("\n")) as $alive | $w | map(select(.by | IN($alive[])))
-         | if $e == "Stop" and $asks then . + [{by: "main", reply: true, asked: $now}] else . end
        elif post then
          ($w | map(mine and (if .use != "" and $use != "" then .use == $use else .call == $call end)) | index(true)) as $i
          | if $i then $w | del(.[$i]) else $w end
@@ -115,7 +116,7 @@ merge() {
          | if $i then $w | .[$i] = $new else $w + [$new] end
        elif $e == "PreToolUse" and ($tool == "AskUserQuestion" or $tool == "ExitPlanMode") then $w + [entry]
        elif $e == "SubagentStop" then $w | map(select(mine | not))
-       elif $e == "Notification" and all($w[]; .reply == true) then $w + [entry]
+       elif $e == "Notification" and $w == [] then $w + [entry]
        elif $e == "Answered" then $w | map(select(.ask.id != $id))
        elif $e == "GaveUp" then $w | map(if .ask.id == $id then .ask = null else . end)
        else $w end) as $w
@@ -124,10 +125,10 @@ merge() {
     | ($o | .recent = $r | if $who == "main" then .over = false else . end) as $p
     | @sh "old_phase=\($o.phase // "") old_idle=\($o.idle // false) old_over=\($o.over // false)
       start=\($o.start // 0) from=\($o.from // 0) changed=\($w != $w0)
-      n=\($w | map(select(.reply != true)) | length) reply=\($w | any(.reply == true))
+      n=\($w | length)
       waiting=\($w | tojson) recent=\($r | tojson) patched=\(if $p == $o then "" else $p | tojson end)
       check=\([$w0 | to_entries[] | .key as $i | .value
-        | select(.reply != true and .by != "" and (if step then mine elif turn then .by != "main" else false end))
+        | select(.by != "" and (if step then mine elif turn then .by != "main" else false end))
         | "\($i) \(.by) \(.use | if . == null or . == "" then "-" else . end) \(.at | numbers // 0) \(.asked | numbers // 0)"]
         | join("\n"))"' 2>/dev/null)"
 }
@@ -143,7 +144,7 @@ update() {
   running=''   # the subagents that have a file
   local f; for f in "$agents"/*; do [ -f "$f" ] && running+="${f##*/}"$'\n'; done
   running=${running%?}   # no empty name at the end, a notification's "by" is empty
-  old_phase='' old_idle=false old_over=false start=0 from=0 changed=true n=0 reply=false waiting='[]' recent='[]' patched='' check=''
+  old_phase='' old_idle=false old_over=false start=0 from=0 changed=true n=0 waiting='[]' recent='[]' patched='' check=''
   merge ''
   if [ -n "$check" ]; then
     local gone; gone=$(finished)
@@ -158,7 +159,7 @@ update() {
     PreToolUse|PostToolUse*|SubagentStop)
       # Nothing it was asking got cleared. Other work carries on while a question is up, and a
       # background subagent can outlive the reply, which should not restart the spinner.
-      if [ "$changed" = false ] && { [ "$n" != 0 ] || [ "$reply" = true ] || [ "$who" != main ]; }; then
+      if [ "$changed" = false ] && { [ "$n" != 0 ] || [ "$who" != main ]; }; then
         [ -z "$patched" ] || [ ! -f "$file" ] || put "$patched"
         exit 0
       fi ;;
@@ -166,15 +167,11 @@ update() {
 
   idle=false over=false ttl=0
   [ "$event" = UserPromptSubmit ] && { [ "$old_idle" = true ] || [ "$old_over" = true ]; } && start=0
-  if [ "$n" != 0 ] || [ "$reply" = true ]; then
-    phase=question   # with ttl 0 it's blocked on you and stays up
+  if [ "$n" != 0 ]; then
+    phase=question   # it's blocked on you and stays up
     # A subagent can ask after the reply is finished
     if [ "$event" = Stop ] || { [ "$who" != main ] && [ "$event" != UserPromptSubmit ] &&
       { [ "$old_idle" = true ] || [ "$old_over" = true ] || [ "$start" = 0 ]; }; }; then over=true; fi
-    if [ "$n" = 0 ]; then   # only a reply that ended on a question
-      ttl=600
-      if [ -n "$running" ]; then idle=true; else start=0; fi
-    fi
   elif [ "$event" = Stop ]; then
     if [ -n "$running" ]; then phase=working; idle=true   # subagents are still going
     else phase=done; ttl=30; start=0; fi
@@ -194,7 +191,7 @@ update() {
   [ "$phase" != working ] || [ "$pid" != 0 ] || ttl=900
 
   # Start 0 means the last turn is over, so this is a new one
-  if [ "$start" = 0 ] && [ "$ttl" != 30 ] && [ "$ttl" != 600 ]; then
+  if [ "$start" = 0 ] && [ "$ttl" != 30 ]; then
     start=$now; from=$(/usr/bin/stat -f %z "$log" 2>/dev/null || echo 0)
   fi
 

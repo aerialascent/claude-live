@@ -29,9 +29,6 @@ struct SessionRecord: Decodable {
     var command: String?    // The Bash command waiting for permission, if that's all that waits
     var asked: Double?      // When the question on screen came up
 
-    /// The reply ended on a question while subagents were still going, and its time is up.
-    var isLapsed: Bool { phase == .question && idle && ttl > 0 && Date().timeIntervalSince1970 - updated > ttl }
-
     var isLive: Bool {
         let age = Date().timeIntervalSince1970 - updated
         if ttl > 0, age > ttl { return false }

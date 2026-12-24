@@ -109,8 +109,6 @@ final class PillController {
             guard let data = try? Data(contentsOf: file) else { continue }
             var decoded = try? JSONDecoder().decode(SessionRecord.self, from: data)
             if decoded?.phase == .done { decoded?.ttl = settings.doneSeconds }
-            // An unanswered reply stops asking after a while, but its subagents may not be done
-            if decoded?.isLapsed == true { decoded?.phase = .working; decoded?.ttl = 0 }
             if var record = decoded, record.isLive, !isAbandoned(record) {
                 record.session = file.deletingPathExtension().lastPathComponent
                 if record.idle, record.phase == .working, runningAgents(record.session) == 0 {
